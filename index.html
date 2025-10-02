@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Grid of SL Donuts</title>
+  <style>
+    body {
+      margin: 0;
+      font-family: Arial, sans-serif;
+      display: flex;
+      height: 100vh;
+      background: #f4f7f9;
+    }
+    #controls {
+      min-width: 240px;
+      width: 300px;
+      padding: 15px;
+      background: #eaf0f6;
+      border-right: 2px solid #ccc;
+      overflow-y: auto;
+    }
+    #controls h2 {
+      margin-top: 10px;
+      font-size: 16px;
+      color: #333;
+      border-bottom: 1px solid #ccc;
+      padding-bottom: 3px;
+    }
+    .control {
+      margin-bottom: 15px;
+    }
+    .control label {
+      display: block;
+      font-size: 14px;
+      margin-bottom: 5px;
+    }
+    .inline {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .mode-toggle {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .mode-toggle button {
+      flex: 1;
+      padding: 5px;
+      cursor: pointer;
+      border: 1px solid #888;
+      background: #fff;
+    }
+    .mode-toggle button.active {
+      background: #4a90e2;
+      color: #fff;
+      font-weight: bold;
+    }
+    #canvasContainer {
+      flex: 1;
+      background: #ffffff;
+    }
+    canvas {
+      border: 1px solid #ccc;
+      background: #fdfdfd;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    #densityInfo, #resistanceInfo {
+      font-size: 13px;
+      color: #444;
+    }
+    .slider-group {
+      margin-bottom: 10px;
+    }
+    .slider-group label {
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div id="controls">
+    <h2>Grid Controls</h2>
+    <div class="control">
+      <label for="gridSize">Grid Size (N × N):</label>
+      <input type="number" id="gridSize" value="7" min="1" max="20">
+    </div>
+    <div class="control">
+      <label for="spacing">Spacing:</label>
+      <input type="range" id="spacing" min="0" max="100" value="15">
+      <span id="spacingVal">15</span>
+    </div>
+    <div class="control">
+      <label for="wf">Wf Parameter:</label>
+      <input type="text" id="wf" value="5">
+    </div>
+    <div class="control inline">
+      <input type="checkbox" id="thermalCheck">
+      <label for="thermalCheck">Conserve thermal contrast</label>
+    </div>
+    <div id="densityInfo">Filling Factor (density): --</div>
+
+    <h2>SL Parameters</h2>
+    <div class="mode-toggle">
+      <button id="arrayModeBtn" class="active">Array Mode</button>
+      <button id="sliderModeBtn">Slider Mode</button>
+    </div>
+
+    <!-- Array Mode -->
+    <div id="arrayMode">
+      <div class="control">
+        <label for="rArray">R:</label>
+        <input type="text" id="rArray" value="[10,20,30]">
+      </div>
+      <div class="control">
+        <label for="wArray">W:</label>
+        <input type="text" id="wArray" value="[5,5,5]">
+      </div>
+    </div>
+
+    <!-- Slider Mode -->
+    <div id="sliderMode" style="display:none;">
+      <div class="control">
+        <label for="loopCount">Number of Loops:</label>
+        <input type="number" id="loopCount" min="1" max="10" value="3">
+      </div>
+      <div class="control">
+        <label>Min Diameter:</label>
+        <input type="range" id="minDiam" min="0" max="200" value="20">
+        <input type="number" id="minDiamBox" value="20" style="width:60px">
+      </div>
+      <div class="control">
+        <label>Max Diameter:</label>
+        <input type="range" id="maxDiam" min="0" max="200" value="100">
+        <input type="number" id="maxDiamBox" value="100" style="width:60px">
+      </div>
+      <div id="slidersContainer"></div>
+    </div>
+
+    <!-- Sheet resistance -->
+    <div class="control">
+      <label for="sheetRes">Sheet Resistance (Ω/□):</label>
+      <input type="number" id="sheetRes" value="10" step="0.1" min="0.1">
+    </div>
+    <div id="resistanceInfo">Estimated Resistance: -- Ω</div>
+  </div>
+
+  <div id="canvasContainer">
+    <canvas id="gridCanvas"></canvas>
+  </div>
+
+  <script>
+    // === Donut Utilities ===
+    function getDonuts() {
+      const R = JSON.parse(rArrayInput.value);
+      const W = JSON.parse(wArrayInput.value);
+      return R.map((r,i)=>({R:r, W:W[i]||1}));
+    }
+
+    function drawDonut(ctx, cx, cy, scale=1) {
+      const donuts = getDonuts();
+      donuts.forEach(d => {
+        ctx.beginPath();
+        ctx.arc(cx, cy, d.R * scale, 0, Math.PI * 2);
+        ctx.lineWidth = d.W * scale;
+        ctx.strokeStyle = "#e67e22";
+        ctx.stroke();
+      });
+    }
+
+    // === Grid Canvas ===
+    const gridCanvas = document.getElementById('gridCanvas');
+    const gctx = gridCanvas.getContext('2d');
+    const gridSizeInput = document.getElementById('gridSize');
+    const spacingInput = document.getElementById('spacing');
+    const spacingVal = document.getElementById('spacingVal');
+    const wfInput = document.getElementById('wf');
+    const thermalCheck = document.getElementById('thermalCheck');
+    const densityInfo = document.getElementById('densityInfo');
+
+    function drawGrid() {
+      const N = parseInt(gridSizeInput.value);
+      const wf = parseFloat(wfInput.value);
+      let spacing;
+
+      if (thermalCheck.checked) {
+        spacing = (N / 2) * wf;
+        spacingInput.disabled = true;
+        spacingVal.textContent = spacing.toFixed(2) + " (auto)";
+      } else {
+        spacing = parseInt(spacingInput.value);
+        spacingInput.disabled = false;
+        spacingVal.textContent = spacing;
+      }
+
+      // match canvas to container size
+      gridCanvas.width = gridCanvas.clientWidth;
+      gridCanvas.height = gridCanvas.clientHeight;
+
+      gctx.clearRect(0, 0, gridCanvas.width, gridCanvas.height);
+
+      const donuts = getDonuts();
+      const maxR = Math.max(...donuts.map(d => d.R + d.W/2));
+      const size = 2 * maxR;
+      const totalSize = N * size + (N - 1) * spacing;
+      const offsetX = (gridCanvas.width - totalSize) / 2;
+      const offsetY = (gridCanvas.height - totalSize) / 2;
+
+      for (let i = 0; i < N; i++) {
+        for (let j = 0; j < N; j++) {
+          const x = offsetX + j * (size + spacing) + maxR;
+          const y = offsetY + i * (size + spacing) + maxR;
+          drawDonut(gctx, x, y, 1);
+        }
+      }
+
+      const areaSum = donuts.reduce((acc, d) =>
+        acc + (Math.PI * ((d.R+d.W/2)**2 - (d.R-d.W/2)**2)), 0);
+      const containerArea = totalSize * totalSize;
+      const density = (N*N*areaSum) / containerArea;
+      densityInfo.textContent = "Filling Factor (density): " + density.toFixed(3);
+    }
+
+    // === Array vs Slider Mode ===
+    const arrayModeBtn = document.getElementById('arrayModeBtn');
+    const sliderModeBtn = document.getElementById('sliderModeBtn');
+    const arrayModeDiv = document.getElementById('arrayMode');
+    const sliderModeDiv = document.getElementById('sliderMode');
+    const rArrayInput = document.getElementById('rArray');
+    const wArrayInput = document.getElementById('wArray');
+    const loopCountInput = document.getElementById('loopCount');
+    const slidersContainer = document.getElementById('slidersContainer');
+    const minDiam = document.getElementById('minDiam');
+    const maxDiam = document.getElementById('maxDiam');
+    const minDiamBox = document.getElementById('minDiamBox');
+    const maxDiamBox = document.getElementById('maxDiamBox');
+
+    function setMode(mode) {
+      if (mode === "array") {
+        arrayModeBtn.classList.add("active");
+        sliderModeBtn.classList.remove("active");
+        arrayModeDiv.style.display = "block";
+        sliderModeDiv.style.display = "none";
+      } else {
+        arrayModeBtn.classList.remove("active");
+        sliderModeBtn.classList.add("active");
+        arrayModeDiv.style.display = "none";
+        sliderModeDiv.style.display = "block";
+        generateSlidersFromArrays();
+      }
+      drawGrid();
+      estimateResistance();
+    }
+
+    arrayModeBtn.addEventListener("click", () => setMode("array"));
+    sliderModeBtn.addEventListener("click", () => setMode("slider"));
+
+    function distributeRadii(N, minD, maxD) {
+      const step = (maxD - minD) / (N-1 || 1);
+      return Array.from({length:N}, (_,i)=> (minD + i*step)/2 );
+    }
+
+    function generateSlidersFromArrays() {
+      const R = JSON.parse(rArrayInput.value);
+      const W = JSON.parse(wArrayInput.value);
+      const N = R.length;
+      loopCountInput.value = N;
+      slidersContainer.innerHTML = "";
+      for (let i = 0; i < N; i++) {
+        const group = document.createElement("div");
+        group.className = "slider-group";
+        group.innerHTML = `
+          <label>R${i+1}: <input type="range" min="0" max="${Math.max(...R)*2}" value="${R[i]}" step="1" data-type="R" data-index="${i}"> <span>${R[i]}</span></label><br>
+          <label>W${i+1}: <input type="range" min="0" max="${Math.max(...W)*2}" value="${W[i]}" step="1" data-type="W" data-index="${i}"> <span>${W[i]}</span></label>
+        `;
+        slidersContainer.appendChild(group);
+      }
+      slidersContainer.querySelectorAll("input[type=range]").forEach(slider => {
+        slider.addEventListener("input", () => {
+          slider.nextElementSibling.textContent = slider.value;
+          updateArraysFromSliders();
+        });
+      });
+      drawGrid();
+      estimateResistance();
+    }
+
+    function updateArraysFromSliders() {
+      const R = [];
+      const W = [];
+      slidersContainer.querySelectorAll("input[type=range]").forEach(slider => {
+        const idx = parseInt(slider.dataset.index);
+        if (slider.dataset.type === "R") R[idx] = parseInt(slider.value);
+        if (slider.dataset.type === "W") W[idx] = parseInt(slider.value);
+      });
+      rArrayInput.value = JSON.stringify(R);
+      wArrayInput.value = JSON.stringify(W);
+      drawGrid();
+      estimateResistance();
+    }
+
+    // === Loop Count Change ===
+    loopCountInput.addEventListener("input", () => {
+      const N = parseInt(loopCountInput.value);
+      const R = distributeRadii(N, parseInt(minDiam.value), parseInt(maxDiam.value));
+      const W = Array(N).fill(5);
+      rArrayInput.value = JSON.stringify(R);
+      wArrayInput.value = JSON.stringify(W);
+      generateSlidersFromArrays();
+      drawGrid();
+      estimateResistance();
+    });
+
+    // === Min/Max Diam Change ===
+    [minDiam, minDiamBox, maxDiam, maxDiamBox].forEach(el=>{
+      el.addEventListener("input", ()=>{
+        minDiamBox.value = minDiam.value;
+        maxDiamBox.value = maxDiam.value;
+        minDiam.value = minDiamBox.value;
+        maxDiam.value = maxDiamBox.value;
+        const N = parseInt(loopCountInput.value);
+        const R = distributeRadii(N, parseInt(minDiam.value), parseInt(maxDiam.value));
+        const W = JSON.parse(wArrayInput.value);
+        rArrayInput.value = JSON.stringify(R);
+        generateSlidersFromArrays();
+        drawGrid();
+        estimateResistance();
+      });
+    });
+
+    // === Resistance Estimation ===
+    const sheetResInput = document.getElementById('sheetRes');
+    const resistanceInfo = document.getElementById('resistanceInfo');
+    function estimateResistance() {
+      const Rs = parseFloat(sheetResInput.value);
+      if (isNaN(Rs) || Rs <= 0) {
+        resistanceInfo.textContent = "Estimated Resistance: invalid Rs";
+        return;
+      }
+      const Rarr = JSON.parse(rArrayInput.value);
+      const Warr = JSON.parse(wArrayInput.value);
+      let totalR = 0;
+      for (let i = 0; i < Math.min(Rarr.length, Warr.length); i++) {
+        const L = 2 * Math.PI * Rarr[i];
+        totalR += Rs * (L / Warr[i]);
+      }
+      resistanceInfo.textContent = "Estimated Resistance: " + totalR.toFixed(2) + " Ω";
+    }
+
+    // === Event Bindings ===
+    [gridSizeInput, spacingInput, wfInput, thermalCheck, rArrayInput, wArrayInput, sheetResInput]
+      .forEach(el => el.addEventListener('input', () => {
+        drawGrid(); estimateResistance();
+      }));
+
+    // === Init ===
+    drawGrid();
+    estimateResistance();
+  </script>
+</body>
+</html>
